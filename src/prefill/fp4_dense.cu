@@ -22,6 +22,9 @@
 #include "basalt/log.hpp"
 #include <cmath>
 #include <cstdlib>
+#include <map>
+#include <mutex>
+#include <utility>
 #include <type_traits>
 
 namespace basalt::prefill::fp4_dense {
@@ -712,17 +715,38 @@ static void ck(hipError_t e, const char* what) {
         std::exit(1);
     }
 }
+struct SwigluScratch {
+    float* ptr = nullptr;
+    size_t cap = 0;
+};
+static float* swiglu_scratch(size_t bytes, hipStream_t stream) {
+    static std::mutex mu;
+    static std::map<std::pair<int, uintptr_t>, SwigluScratch> pool;
+    int dev = 0;
+    ck(hipGetDevice(&dev), "swiglu_quantize_static get device");
+    const std::lock_guard<std::mutex> lk(mu);
+    SwigluScratch& s = pool[{dev, (uintptr_t) stream}];
+    if (s.cap < bytes) {
+        if (s.ptr) {
+            ck(hipStreamSynchronize(stream), "swiglu_quantize_static grow sync");
+            ck(hipFree(s.ptr), "swiglu_quantize_static grow free");
+            s.ptr = nullptr;
+            s.cap = 0;
+        }
+        ck(hipMalloc(&s.ptr, bytes), "swiglu_quantize_static alloc");
+        s.cap = bytes;
+    }
+    return s.ptr;
+}
 void swiglu_quantize_static(const void* w_gate, const void* w_up, const float* s_gate, const float* s_up, int64_t rows,
                             int64_t K, const void* act, const float* gs, int64_t tokens, const float* input_scale, void* out,
                             float* out_gs, void* stream) {
     if (tokens <= 0 || rows <= 0) return;
-    float* tmp = nullptr;
     const size_t bytes = (size_t) tokens * (size_t) rows * sizeof(float);
-    ck(hipMallocAsync(&tmp, bytes, (hipStream_t) stream), "swiglu_quantize_static alloc");
+    float* tmp = swiglu_scratch(bytes, (hipStream_t) stream);
     swiglu_f32(w_gate, w_up, s_gate, s_up, rows, K, act, gs, tokens, tmp, rows, stream);
     quantize_static(tmp, tokens, rows, rows, input_scale, out, out_gs, stream);
     ck(hipGetLastError(), "swiglu_quantize_static");
-    ck(hipFreeAsync(tmp, (hipStream_t) stream), "swiglu_quantize_static free");
 }
 
 }  // namespace basalt::prefill::fp4_dense
