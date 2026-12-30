@@ -229,8 +229,14 @@ int SuffixDrafter::propose(int max_k, int32_t* out) {
         for (size_t q = best_end + 1; q < aux_hist_.size() && aux_hist_[q] >= 0 && k < max_k; ++q)
             out[k++] = aux_hist_[q];
     } else {
-        // The continuation may run into the current suffix (periodic text); reading history up to `cur` is valid.
-        for (size_t q = best_end + 1; q <= cur && k < max_k; ++q) out[k++] = hist_[q];
+        // Only wrap modulo period when the matched suffix is actually periodic (best_len >= period);
+        // otherwise return the literal continuation up to cur so non-periodic matches don't loop.
+        const size_t period = (cur > best_end) ? (cur - best_end) : 1;
+        if ((size_t) best_len >= period) {
+            for (int i = 0; i < max_k; ++i) out[k++] = hist_[best_end + 1 + ((size_t) i % period)];
+        } else {
+            for (size_t q = best_end + 1; q <= cur && k < max_k; ++q) out[k++] = hist_[q];
+        }
     }
     return k;
 }
