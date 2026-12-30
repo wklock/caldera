@@ -852,6 +852,67 @@ int main(int argc, char** argv) {
         cudaFree(do_ref); cudaFree(do_dev); cudaFree(dpos_dm);
     }
 
+    // Regression: quiet NaNs in stale KV cells [< min_pos) inside the first 32-cell chunk must not propagate into outputs.
+    // Covers both HD=128 (fetch() path) and HD=256 (load_kv() path on gfx1201), direct and wrapped rings.
+    for (int hd : {128, 256}) {
+        constexpr int N_NH = 8, N_NKV = 2, N_T = 8;
+        constexpr int64_t N_CAP = 2048, N_WIN = 1024;
+        std::mt19937 nrng(0x105u + (unsigned) hd);
+        std::vector<float> hq((size_t) N_T * N_NH * hd);
+        for (float& x : hq) x = draw(nrng);
+        const size_t kv_elems = (size_t) N_CAP * N_NKV * hd;
+        std::vector<uint16_t> hk(kv_elems), hv(kv_elems);
+        for (uint16_t& x : hk) x = basalt::kernels::f16_from_f32(draw(nrng));
+        for (uint16_t& x : hv) x = basalt::kernels::f16_from_f32(draw(nrng));
+
+        float* dq_n = dev<float>(hq.size());
+        uint16_t* dk_n = dev<uint16_t>(kv_elems);
+        uint16_t* dv_n = dev<uint16_t>(kv_elems);
+        float* dscr_n = dev<float>(basalt::kernels::gqa_decode_scratch_floats(N_CAP + 128, N_T, N_NH, hd));
+        float* do_clean = dev<float>(hq.size());
+        float* do_pois = dev<float>(hq.size());
+        ck(cudaMemcpy(dq_n, hq.data(), hq.size() * 4, cudaMemcpyHostToDevice), "nan cp q");
+
+        const int64_t cases[2][2] = {{100, 150}, {N_CAP + 100, N_CAP + 150}};
+        int ok = 0;
+        for (const auto& cs : cases) {
+            const int64_t min_pos = cs[0], pos0 = cs[1];
+            const int64_t chunk_lo = (min_pos / 32) * 32;
+            ck(cudaMemcpy(dk_n, hk.data(), kv_elems * 2, cudaMemcpyHostToDevice), "nan cp clean k");
+            ck(cudaMemcpy(dv_n, hv.data(), kv_elems * 2, cudaMemcpyHostToDevice), "nan cp clean v");
+            ck(cudaMemsetAsync(do_clean, 0, hq.size() * 4, S), "nan z clean");
+            basalt::kernels::gqa_window_attn(dq_n, dk_n, dv_n, N_NH, N_NKV, hd, pos0, N_T, pos0 + N_T, N_WIN, N_CAP,
+                                             dscr_n, N_WIN + 128, do_clean, S, true, {}, min_pos);
+
+            std::vector<uint16_t> pk = hk, pv = hv;
+            for (int64_t p = chunk_lo; p < min_pos; ++p) {
+                const size_t base = (size_t) (p % N_CAP) * N_NKV * hd;
+                std::fill_n(pk.data() + base, (size_t) N_NKV * hd, uint16_t{0x7e00});
+                std::fill_n(pv.data() + base, (size_t) N_NKV * hd, uint16_t{0x7e00});
+            }
+            ck(cudaMemcpy(dk_n, pk.data(), kv_elems * 2, cudaMemcpyHostToDevice), "nan cp pois k");
+            ck(cudaMemcpy(dv_n, pv.data(), kv_elems * 2, cudaMemcpyHostToDevice), "nan cp pois v");
+            ck(cudaMemsetAsync(do_pois, 0, hq.size() * 4, S), "nan z pois");
+            basalt::kernels::gqa_window_attn(dq_n, dk_n, dv_n, N_NH, N_NKV, hd, pos0, N_T, pos0 + N_T, N_WIN, N_CAP,
+                                             dscr_n, N_WIN + 128, do_pois, S, true, {}, min_pos);
+
+            std::vector<float> hc(hq.size()), hp(hq.size());
+            ck(cudaMemcpy(hc.data(), do_clean, hc.size() * 4, cudaMemcpyDeviceToHost), "nan rd clean");
+            ck(cudaMemcpy(hp.data(), do_pois, hp.size() * 4, cudaMemcpyDeviceToHost), "nan rd pois");
+            size_t bad = 0;
+            for (size_t i = 0; i < hc.size(); ++i)
+                if (!std::isfinite(hp[i]) || std::memcmp(&hc[i], &hp[i], 4) != 0) ++bad;
+            if (bad == 0) ++ok;
+            else {
+                std::printf("FAIL min_pos NaN guard hd=%d min_pos=%lld pos0=%lld bad=%zu\n", hd, (long long) min_pos,
+                            (long long) pos0, bad);
+                ++fails;
+            }
+        }
+        std::printf("min_pos NaN guard HD=%d: %d/2 bitwise equal%s\n", hd, ok, ok == 2 ? "" : "  FAIL");
+        cudaFree(dq_n); cudaFree(dk_n); cudaFree(dv_n); cudaFree(dscr_n); cudaFree(do_clean); cudaFree(do_pois);
+    }
+
     if (bench) {
         // the drafter's full-attention layer: every row of the block sees [0, pos + 8); the splits from the cells it reads
         const int64_t depth_max = 160 * 1024;
