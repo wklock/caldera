@@ -164,13 +164,25 @@ void Session::kv_trim(int64_t positions) {
         graphs_.clear();
         direct_.clear();
         split_graphs_.clear();
+        if (sh_ && sh_->split) sh_->split->batch.clear();
         draft_reset(0);   // the drafter's rings go with the fixed region
     } else if (ds_ && positions < ds_->end) {
         ds_->rewind(positions);
     }
+    uint64_t before = 0, after = 0;
     for (int c = 0; c < m_.cut().cards(); ++c) {
+        before += pooled_[(size_t) c].backing();
         const core::OnDevice on(m_.device_of(c));
         pooled_[(size_t) c].trim(positions, m_.kv_pool(c));
+        after += pooled_[(size_t) c].backing();
+    }
+    if (positions > 0 && after < before) {
+        cudaStreamSynchronize(stream_);
+        split_sync();
+        graphs_.clear();
+        direct_.clear();
+        split_graphs_.clear();
+        if (sh_ && sh_->split) sh_->split->batch.clear();
     }
 }
 
