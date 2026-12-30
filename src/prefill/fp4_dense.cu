@@ -21,6 +21,8 @@
 #if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
 #include <cmath>
 #include <cstdlib>
+#include <stdexcept>
+#include <string>
 #include <type_traits>
 
 namespace basalt::prefill::fp4_dense {
@@ -711,10 +713,23 @@ void swiglu_quantize_static(const void* w_gate, const void* w_up, const float* s
     if (tokens <= 0 || rows <= 0) return;
     float* tmp = nullptr;
     const size_t bytes = (size_t) tokens * (size_t) rows * sizeof(float);
-    (void) hipMallocAsync(&tmp, bytes, (hipStream_t) stream);
+    const hipError_t alloc_err = hipMallocAsync(&tmp, bytes, (hipStream_t) stream);
+    if (alloc_err != hipSuccess || tmp == nullptr) {
+        throw std::runtime_error(std::string("fp4_dense swiglu_quantize_static hipMallocAsync failed: ") +
+                                 hipGetErrorString(alloc_err));
+    }
     swiglu_f32(w_gate, w_up, s_gate, s_up, rows, K, act, gs, tokens, tmp, rows, stream);
     quantize_static(tmp, tokens, rows, rows, input_scale, out, out_gs, stream);
-    (void) hipFreeAsync(tmp, (hipStream_t) stream);
+    const hipError_t free_err = hipFreeAsync(tmp, (hipStream_t) stream);
+    if (free_err != hipSuccess) {
+        throw std::runtime_error(std::string("fp4_dense swiglu_quantize_static hipFreeAsync failed: ") +
+                                 hipGetErrorString(free_err));
+    }
+    const hipError_t last_err = hipGetLastError();
+    if (last_err != hipSuccess) {
+        throw std::runtime_error(std::string("fp4_dense swiglu_quantize_static kernel launch failed: ") +
+                                 hipGetErrorString(last_err));
+    }
 }
 
 }  // namespace basalt::prefill::fp4_dense
