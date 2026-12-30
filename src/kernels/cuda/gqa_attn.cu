@@ -368,7 +368,7 @@ __global__ void __launch_bounds__(128, HD == 128 ? 3 : (NTL == 2 ? 2 : 1))
             const int cell = idx / (HD / 8), d8 = (idx - cell * (HD / 8)) * 8;
             if (cell < from || cell >= to) continue;
             uint4 kw = make_uint4(0, 0, 0, 0), vw = make_uint4(0, 0, 0, 0);
-            if (c0 + cell < hi_max) {
+            if (c0 + cell < hi_max && c0 + cell >= r.min_pos) {
                 int64_t ce = cell0 + cell;
                 if (ce >= r.cap) ce -= r.cap;
                 const bool far_kv = kv_far(fr, ce);
@@ -432,7 +432,7 @@ __global__ void __launch_bounds__(128, HD == 128 ? 3 : (NTL == 2 ? 2 : 1))
 #pragma unroll
         for (int j = 0; j < NI; ++j) {
             const int idx = tid + j * 128, cell = idx / (HD / 8), d8 = (idx - cell * (HD / 8)) * 8;
-            if (cell < to && c0 + cell < hi_max) {
+            if (cell < to && c0 + cell < hi_max && c0 + cell >= r.min_pos) {
                 int64_t ce = cell0 + cell;
                 if (ce >= r.cap) ce -= r.cap;
                 const bool far_kv = kv_far(fr, ce);
