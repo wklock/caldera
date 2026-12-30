@@ -95,13 +95,39 @@ void unit_tests() {
         int32_t out[2];
         check(d.propose(2, out) == 0, "min_match respected");
     }
-    {   // periodic text: the continuation may run into the current suffix
+    {   // periodic text: both propose and propose_after wrap modulo period when best_len >= period
         SuffixDrafter d;
         const std::vector<int32_t> doc = {1, 2, 3, 1, 2, 3, 1, 2, 3};
         d.append(doc.data(), doc.size());
-        int32_t out[6];
+        int32_t out[6] = {};
         const int n = d.propose(6, out);
-        check(n >= 3 && out[0] == 1 && out[1] == 2 && out[2] == 3, "periodic continuation");
+        check(n == 6 && out[0] == 1 && out[1] == 2 && out[2] == 3 &&
+              out[3] == 1 && out[4] == 2 && out[5] == 3, "periodic propose wraps modulo period");
+
+        SuffixDrafter da;
+        da.append(doc.data(), 6);
+        int32_t out_a[6] = {};
+        int match_a = 0;
+        const int na = da.propose_after(doc.data() + 6, 3, 6, out_a, &match_a);
+        check(na == 6 && match_a >= 3 && std::memcmp(out_a, out, 6 * sizeof(int32_t)) == 0,
+              "periodic propose_after wraps modulo period");
+    }
+    {   // non-periodic repeat (best_len < period): stop at cur instead of wrapping
+        SuffixDrafter d;
+        const std::vector<int32_t> doc = {1, 2, 3, 4, 5, 1, 2, 3};
+        d.append(doc.data(), doc.size());
+        int32_t out[8] = {};
+        const int n = d.propose(8, out);
+        check(n == 5 && out[0] == 4 && out[1] == 5 && out[2] == 1 && out[3] == 2 && out[4] == 3,
+              "non-periodic propose stops at cur");
+
+        SuffixDrafter da;
+        da.append(doc.data(), 5);
+        int32_t out_a[8] = {};
+        int match_a = 0;
+        const int na = da.propose_after(doc.data() + 5, 3, 8, out_a, &match_a);
+        check(na == 5 && match_a == 3 && std::memcmp(out_a, out, 5 * sizeof(int32_t)) == 0,
+              "non-periodic propose_after stops at cur");
     }
     {   // an old source survives later repeats of a common trigram: the longer key still finds it
         SuffixDrafter d;

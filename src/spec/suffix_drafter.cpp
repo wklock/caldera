@@ -315,7 +315,13 @@ int SuffixDrafter::propose_after(const int32_t* extra, size_t extra_n, int max_k
         for (size_t q = best_end + 1; q < aux_hist_.size() && aux_hist_[q] >= 0 && k < max_k; ++q)
             out[k++] = aux_hist_[q];
     } else {
-        for (size_t q = best_end + 1; q <= cur && k < max_k; ++q) out[k++] = at(q);
+        // Wrap modulo period only when the matched suffix is periodic (best_len >= period).
+        const size_t period = (cur > best_end) ? (cur - best_end) : 1;
+        if ((size_t) best_len >= period) {
+            for (int i = 0; i < max_k; ++i) out[k++] = at(best_end + 1 + ((size_t) i % period));
+        } else {
+            for (size_t q = best_end + 1; q <= cur && k < max_k; ++q) out[k++] = at(q);
+        }
     }
     return k;
 }
