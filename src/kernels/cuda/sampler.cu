@@ -582,7 +582,7 @@ __device__ void sampled_tail_warp(int* sel_ids, float* sel_logit, int k, const S
     if (p.top_p < 1.0f) {
         float mx = sel_logit[0];
         for (int i = 1; i < n_keep; ++i) mx = fmaxf(mx, sel_logit[i]);
-        for (int i = lane; i < n_keep; ++i) ex[i] = exp((double) sel_logit[i] - (double) mx);
+        for (int i = lane; i < n_keep; i += 32) ex[i] = exp((double) sel_logit[i] - (double) mx);
         __syncwarp();
         double sum = 0.0;
         if (lane == 0)
