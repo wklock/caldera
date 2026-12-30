@@ -2243,8 +2243,11 @@ class Service:
                         # header itself and refill the whole window with thought (issue #588).  Ban it for the rest of
                         # the turn.  Not for a batched engine (one bias map serves every slot of the batch) and not
                         # for an engine that reports a context without logit_bias (an older engine ignores it).
-                        if (ended_thinking or wrap) and self.dialect.reasoning_ban and not getattr(self.engine, "batch", 0):
-                            einfo = getattr(self.engine, "info", None)
+                        einfo = getattr(self.engine, "info", None)
+                        multi_no_slot_bias = getattr(self.engine, "batch", 0) >= 2 and not (
+                            isinstance(einfo, dict) and einfo.get("slot_bias")
+                        )
+                        if (ended_thinking or wrap) and self.dialect.reasoning_ban and not multi_no_slot_bias:
                             if not (isinstance(einfo, dict) and "context" in einfo and not einfo.get("logit_bias")):
                                 ban_ids = self.tok.encode(self.dialect.reasoning_ban, parse_special=True)
                                 if ban_ids:
